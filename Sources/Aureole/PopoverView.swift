@@ -133,6 +133,7 @@ private struct GlowHero: View {
     private var statusText: String {
         if model.isBusy { return "正在切换…" }
         if !model.isOn { return "已关闭" }
+        if model.effect == .sound { return "音乐脉动中" }
         if model.effect == .none { return "正在发光" }
         return "\(model.effect.localizedTitle)中"
     }
@@ -140,6 +141,7 @@ private struct GlowHero: View {
     private var detailText: String {
         if !model.isOn { return "标志光已关闭，点亮后由你调节" }
         if model.effect == .none { return "恒定亮度 · 独立于屏幕亮度" }
+        if model.effect == .sound { return "跟随正在播放的音乐 · 静音时变暗" }
         return "\(model.effect.localizedTitle) · 使用标志光硬件渐变"
     }
 
@@ -483,7 +485,7 @@ private struct ControlsCard: View {
                 .font(.system(size: 12.5, weight: .semibold))
 
             HStack(spacing: 6) {
-                ForEach([LogoEffect.none, .breathe, .pulse, .heartbeat], id: \.self) { item in
+                ForEach([LogoEffect.none, .breathe, .pulse, .heartbeat, .sound], id: \.self) { item in
                     let isSelected = item == model.effect
                     Button {
                         model.chooseEffect(item)
@@ -510,7 +512,7 @@ private struct ControlsCard: View {
                             )
                     }
                     .buttonStyle(.plain)
-                    .help(item.localizedDescription)
+                    .help(effectHelp(item))
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
@@ -523,6 +525,13 @@ private struct ControlsCard: View {
                 .minimumScaleFactor(0.9)
                 .contentTransition(.opacity)
         }
+    }
+
+    private func effectHelp(_ effect: LogoEffect) -> String {
+        if effect == .sound {
+            return "\(effect.localizedDescription) 首次使用会请求“屏幕与系统音频录制”权限，只读取音量强弱，不录音。"
+        }
+        return effect.localizedDescription
     }
 }
 

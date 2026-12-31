@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Check shell scripts
+        run: for script in scripts/*.sh; do bash -n "$script"; done
+
+      - name: Build the app
+        run: swift build -c release --product Aureole

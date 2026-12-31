@@ -41,10 +41,11 @@ final class AppModel: ObservableObject {
     private var wakeTask: Task<Void, Never>?
     private var observers: [NSObjectProtocol] = []
     private var liveTicks = 0
+    private var soundAlertScheduled = false
 
-    private static let selectableEffects: [LogoEffect] = [.none, .breathe, .pulse, .heartbeat]
+    private static let selectableEffects: [LogoEffect] = [.none, .breathe, .pulse, .heartbeat, .sound]
 
-    init(controller: LogoController = .live(soundSource: nil),
+    init(controller: LogoController = .live(soundSource: SystemSound.source()),
          defaults: UserDefaults = .standard,
          activateHardware: Bool = true) {
         self.controller = controller
@@ -63,12 +64,15 @@ final class AppModel: ObservableObject {
         let storedEffect = defaults.string(forKey: DefaultsKey.effect).flatMap(LogoEffect.init(rawValue:))
         self.effect = storedEffect.flatMap { Self.selectableEffects.contains($0) ? $0 : nil } ?? .none
 
-        if activateHardware, initialStatus.isSupported {
-            controller.start(brightness: initialBrightness, effect: effect)
+        controller.onSoundFailed = { [weak self] error in
+            self?.handleSoundFailure(error)
         }
-
         controller.willPromptForPassword = { [weak self] in
             self?.onWillShowPasswordPrompt?()
+        }
+
+        if activateHardware, initialStatus.isSupported {
+            controller.start(brightness: initialBrightness, effect: effect)
         }
 
         if activateHardware {
@@ -183,7 +187,11 @@ final class AppModel: ObservableObject {
         guard newEffect != effect else { return }
         effect = newEffect
         controller.setEffect(newEffect)
-        defaults.set(newEffect.rawValue, forKey: DefaultsKey.effect)
+        // Starting the audio tap can fail (most often: no audio-capture permission yet).
+        // The core then falls back to .none; reflect what it actually chose.
+        let applied = controller.effect
+        if applied != effect { effect = applied }
+        defaults.set(effect.rawValue, forKey: DefaultsKey.effect)
         refreshLive()
     }
 
@@ -195,7 +203,9 @@ final class AppModel: ObservableObject {
         alert.informativeText = """
         让 MacBook Pro（PROLED XDR 显示屏）背面发光的 Apple 标志，随你调节。
 
-        亮度由你决定，可选恒亮、呼吸、脉冲与心跳。效果使用 LED 自身的硬件渐变，不录制声音，也不改动屏幕亮度。
+        亮度由你决定，可选恒亮、呼吸、脉冲、心跳与音乐脉动。效果使用 LED 自身的硬件渐变，不改动屏幕亮度。
+
+        音乐脉动会读取 Mac 正在播放的音频强弱，让标志光随之起伏；它不会录音，也不会上传任何内容。首次使用需要“屏幕与系统音频录制”权限。
 
         退出时会把标志光交还给 macOS 的自动调节。本应用不是 Apple 官方产品。
 
@@ -288,6 +298,54 @@ final class AppModel: ObservableObject {
 
     // MARK: - Helpers
 
+    /// The core drops the Sound effect when the audio tap can't start. Keep the UI and stored
+    /// preference in sync, and explain the one-time system permission.
+    private func handleSoundFailure(_ error: Error) {
+        effect = .none
+        defaults.set(LogoEffect.none.rawValue, forKey: DefaultsKey.effect)
+        log.error("Sound effect could not start: \(String(describing: error), privacy: .public)")
+        guard !soundAlertScheduled else { return }
+        soundAlertScheduled = true
+        Task { @MainActor [weak self] in
+            await Task.yield()
+            guard let self else { return }
+            self.soundAlertScheduled = false
+            self.presentSoundFailureAlert(error)
+        }
+    }
+
+    private func presentSoundFailureAlert(_ error: Error) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.icon = NSApp.applicationIconImage
+
+        if let soundError = error as? SoundError, soundError == .unsupportedSystem {
+            alert.messageText = "音乐脉动需要 macOS 14.2 或更新版本"
+            alert.informativeText = "当前系统不支持读取正在播放的系统音频。其它光效不受影响。"
+            alert.addButton(withTitle: "好")
+            alert.runModal()
+            return
+        }
+
+        alert.messageText = "音乐脉动需要音频权限"
+        alert.informativeText = """
+        Aureole 无法读取 Mac 正在播放的声音。
+
+        第一次选择“音乐”时，macOS 会请求“屏幕与系统音频录制”权限：请点“允许”，然后再次选择“音乐”。
+
+        如果之前拒绝过，请在这里打开“系统设置 › 隐私与安全性 › 屏幕与系统音频录制”，为 Aureole 打开开关，再回到面板选择“音乐”。
+
+        Aureole 只读取音量强弱，不录音、不保存，也不上传。
+        """
+        alert.addButton(withTitle: "打开系统设置")
+        alert.addButton(withTitle: "稍后")
+        if alert.runModal() == .alertFirstButtonReturn,
+           let settings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture") {
+            NSWorkspace.shared.open(settings)
+        }
+    }
+
     private func friendlyMessage(for error: Error) -> String {
         if let error = error as? LogoLightError {
             switch error {
@@ -352,7 +410,7 @@ extension LogoEffect {
         case .breathe: "呼吸"
         case .pulse: "脉冲"
         case .heartbeat: "心跳"
-        case .sound: "声音"
+        case .sound: "音乐"
         }
     }
 
@@ -362,7 +420,7 @@ extension LogoEffect {
         case .breathe: "像 Mac 的睡眠灯一样，缓缓明暗起伏。"
         case .pulse: "更轻快的节奏，一遍接一遍。"
         case .heartbeat: "两次短促的心跳，再安静片刻。"
-        case .sound: "跟随 Mac 正在播放的声音。"
+        case .sound: "随 Mac 正在播放的音乐强弱脉动；静音时变暗。"
         }
     }
 }

@@ -3,6 +3,22 @@ import AppKit
 import AureoleCore
 import Foundation
 
+#if DEBUG
+/// A permission-free stand-in used by the smoke test to drive the Music integration.
+@MainActor
+private final class FakeSoundSource: SoundLevelSource {
+    var loudness: Double = 0
+    private(set) var isStarted = false
+
+    func start() throws { isStarted = true }
+
+    func stop() {
+        isStarted = false
+        loudness = 0
+    }
+}
+#endif
+
 /// Development-only hardware smoke test. It runs the same `AppModel` actions as the panel,
 /// samples the fade level while Breathe is playing, then restores the original lighting.
 /// Enable with `AUREOLE_SELF_TEST=1` in a debug build.
@@ -76,10 +92,26 @@ enum SelfTest {
             if !condition { failures += 1 }
         }
 
+        // The audio tap itself needs the user's permission, so the smoke test only exercises
+        // the pure loudness meter and follower here. The source's availability is checked below.
+        var meter = LoudnessMeter()
+        meter.add(rms: 0.2, seconds: 0.05)
+        let loud = meter.loudness
+        meter.add(rms: 0, seconds: 1)
+        check(loud > 0.9, "music meter responds to a loud sample")
+        check(meter.loudness < 0.01, "music meter falls to silence")
+        var follower = SoundFollower()
+        let musicPeak = follower.level(forLoudness: 0.8, peak: 0.5)
+        check(abs(musicPeak - 0.32) < 0.0001, "music follower scales loudness to the chosen peak")
+        check(follower.decide(now: 0, target: musicPeak)
+                == .move(up: true, target: musicPeak, time: follower.riseTime),
+              "music follower rises on a loud sound")
+
         let model = AppModel(defaults: defaults)
         let statusBar = StatusBarController(model: model)
         defer { withExtendedLifetime(statusBar) {} }
         check(model.isSupported, "Mac has a controllable glowing logo")
+        check(model.controller.canFollowSound, "system-audio source is available on this macOS")
         guard model.isSupported else { return false }
 
         await settle(2)
@@ -145,6 +177,42 @@ enum SelfTest {
         line("AFTER RESTORE \(restored)")
         check(!isFlat(restoredMapping), "original display brightness mapping was restored")
         check(restoredMapping == originalMapping, "the exact original mapping is back")
+
+        // Integration test for the Music effect without asking macOS for the real audio
+        // permission: a fake source feeds loudness, and the real logo must follow.
+        let fake = FakeSoundSource()
+        let musicDefaultsName = "app.aureole.logo.selftest.sound"
+        let musicDefaults = UserDefaults(suiteName: musicDefaultsName)!
+        musicDefaults.removePersistentDomain(forName: musicDefaultsName)
+        let musicModel = AppModel(controller: .live(soundSource: fake), defaults: musicDefaults)
+        check(musicModel.controller.canFollowSound, "music controller has an audio source")
+        await settle(1.5)
+        musicModel.setBrightness(0.5)
+        musicModel.chooseEffect(.sound)
+        check(musicModel.effect == .sound, "music effect stays selected with a working source")
+        check(fake.isStarted, "music effect starts its audio source")
+        await settle(2)
+        let quiet = readState(service)["factor"] ?? -1
+        fake.loudness = 1
+        await settle(2)
+        let loudFactor = readState(service)["factor"] ?? -1
+        fake.loudness = 0
+        await settle(2)
+        let quietAgain = readState(service)["factor"] ?? -1
+        line(String(format: "MUSIC factors quiet=%.3f loud=%.3f quietAgain=%.3f",
+                    quiet, loudFactor, quietAgain))
+        check(loudFactor - quiet > 0.08, "music follows loudness: the logo rises")
+        check(loudFactor > 0.18, "loud sound reaches the chosen peak")
+        check(quietAgain < loudFactor - 0.08, "music falls back when the sound is silent")
+        musicModel.chooseEffect(.none)
+        await settle(1)
+        musicModel.prepareToQuit()
+        await settle(1.5)
+        let afterMusic = readState(service)
+        let afterMusicMapping = mapping(service)
+        line("AFTER MUSIC TEST RESTORE \(afterMusic)")
+        check(!isFlat(afterMusicMapping), "display mapping is restored after the music test")
+        check(afterMusicMapping == originalMapping, "exact original mapping is restored after music test")
         line("RESULT failures=\(failures)")
 
         return failures == 0

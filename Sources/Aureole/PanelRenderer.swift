@@ -23,6 +23,8 @@ enum PanelRenderer {
                          glow: 0.46, nits: 261, appearance: .darkAqua),
             PreviewState(name: "breathe-dark", isOn: true, brightness: 0.72, effect: .breathe,
                          glow: 0.82, nits: 418, appearance: .darkAqua),
+            PreviewState(name: "music-dark", isOn: true, brightness: 0.82, effect: .sound,
+                         glow: 0.76, nits: 588, appearance: .darkAqua),
             PreviewState(name: "off-dark", isOn: false, brightness: 0.62, effect: .none,
                          glow: 0, nits: nil, appearance: .darkAqua),
             PreviewState(name: "steady-light", isOn: true, brightness: 0.46, effect: .none,

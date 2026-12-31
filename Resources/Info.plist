@@ -37,10 +37,12 @@
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>仅在 macOS 不允许直接控制标志光时，Aureole 才需要请求管理员权限来运行 Apple 提供的开关命令。</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Aureole 的音乐脉动会读取 Mac 正在播放的音频强弱，让标志光随音乐起伏。它只测量音量包络，不录音、不保存，也不上传。</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
-	<string>Aureole © 2026. Not affiliated with Apple Inc.</string>
+	<string>Copyright © 2026 Aureole contributors. Not affiliated with Apple Inc.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 </dict>

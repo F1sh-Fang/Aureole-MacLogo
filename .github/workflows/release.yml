@@ -1,0 +1,50 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-latest
+    steps:
+      - name: Check out the repository and tags
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check tag, VERSION and release notes
+        shell: bash
+        run: |
+          version="$(tr -d '[:space:]' < VERSION)"
+          test "${GITHUB_REF_NAME}" = "v${version}"
+          test -f "docs/releases/v${version}.md"
+
+      - name: Build the DMG
+        run: ./scripts/build-dmg.sh
+
+      - name: Verify the disk image
+        shell: bash
+        run: |
+          hdiutil verify dist/Aureole-*.dmg
+          (cd dist && shasum -a 256 -c SHA256SUMS.txt)
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(tr -d '[:space:]' < VERSION)"
+          tag="${GITHUB_REF_NAME}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "dist/Aureole-${version}.dmg" dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$tag" \
+              "dist/Aureole-${version}.dmg" dist/SHA256SUMS.txt \
+              --title "Aureole ${version}" \
+              --notes-file "docs/releases/v${version}.md"
+          fi

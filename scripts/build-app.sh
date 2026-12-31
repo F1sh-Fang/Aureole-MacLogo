@@ -1,35 +1,56 @@
 #!/bin/bash
-# Builds build/Aureole.app (and a zip beside it).
-# Usage: scripts/build-app.sh [--no-zip]
+# Builds build/Aureole.app. The release installer is produced by scripts/build-dmg.sh.
+#
+# Optional environment variables:
+#   VERSION         overrides the value in ./VERSION
+#   BUILD_NUMBER    overrides the git commit count
+#   BUNDLE_ID       defaults to app.aureole.logo
+#   SIGN_IDENTITY   defaults to "-" (ad-hoc)
+#   AUREOLE_BUILD_CACHE      defaults to ./.buildcache
+#   AUREOLE_DISABLE_SWIFTPM_SANDBOX=1  for hosts that disallow SwiftPM's own sandbox
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-VERSION="${VERSION:-1.0.0}"
-BUILD_NUMBER="${BUILD_NUMBER:-1}"
+VERSION="${VERSION:-$(tr -d '[:space:]' < "$ROOT/VERSION" 2>/dev/null || true)}"
+if [ -z "$VERSION" ]; then
+    echo "error: VERSION is missing or empty" >&2
+    exit 1
+fi
+
+if [ -z "${BUILD_NUMBER:-}" ]; then
+    BUILD_NUMBER="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null | tr -d '[:space:]' || true)"
+    BUILD_NUMBER="${BUILD_NUMBER:-1}"
+fi
+
 BUNDLE_ID="${BUNDLE_ID:-app.aureole.logo}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
 
-echo "==> Building Aureole $VERSION (SDK $SDK_VERSION)"
-# Keep SwiftPM and the compiler caches inside the project. This also makes the build work in
-# sandboxed build environments where the normal per-user caches are not writable.
+echo "==> Building Aureole $VERSION (build $BUILD_NUMBER, SDK $SDK_VERSION)"
+
+# Keep SwiftPM and compiler caches inside the project. This keeps CI builds isolated and
+# avoids depending on per-user cache directories.
 CACHE_ROOT="${AUREOLE_BUILD_CACHE:-$ROOT/.buildcache}"
 mkdir -p "$CACHE_ROOT/tmp" "$CACHE_ROOT/clang" "$CACHE_ROOT/module-cache" \
     "$CACHE_ROOT/swiftpm/cache" "$CACHE_ROOT/swiftpm/config" "$CACHE_ROOT/swiftpm/security"
-SWIFTPM_FLAGS=(--disable-sandbox --manifest-cache local --scratch-path "$ROOT/.build"
+SWIFTPM_FLAGS=(--manifest-cache local --scratch-path "$ROOT/.build"
     --cache-path "$CACHE_ROOT/swiftpm/cache" --config-path "$CACHE_ROOT/swiftpm/config"
     --security-path "$CACHE_ROOT/swiftpm/security")
+if [ "${AUREOLE_DISABLE_SWIFTPM_SANDBOX:-0}" = "1" ]; then
+    SWIFTPM_FLAGS+=(--disable-sandbox)
+fi
 export TMPDIR="$CACHE_ROOT/tmp"
 export CLANG_MODULE_CACHE_PATH="$CACHE_ROOT/clang"
 export SWIFT_MODULE_CACHE_PATH="$CACHE_ROOT/module-cache"
+
 swift build -c release --product Aureole "${SWIFTPM_FLAGS[@]}" \
     -Xlinker -platform_version -Xlinker macos -Xlinker 14.0 -Xlinker "$SDK_VERSION"
 BIN="$(swift build -c release --product Aureole --show-bin-path "${SWIFTPM_FLAGS[@]}")/Aureole"
 
 if [ ! -f Resources/AppIcon.icns ]; then
-    echo "==> AppIcon.icns is missing; run 'swift scripts/make-icon.swift' first" >&2
+    echo "error: Resources/AppIcon.icns is missing" >&2
     exit 1
 fi
 
@@ -48,9 +69,7 @@ plutil -lint "$STAGING/Contents/Info.plist" >/dev/null
 
 cp Resources/AppIcon.icns "$STAGING/Contents/Resources/AppIcon.icns"
 cp LICENSE-LogoLightCore.txt "$STAGING/Contents/Resources/LogoLightCore-LICENSE.txt"
-if [ -f THIRD_PARTY_NOTICES.md ]; then
-    cp THIRD_PARTY_NOTICES.md "$STAGING/Contents/Resources/THIRD_PARTY_NOTICES.md"
-fi
+cp THIRD_PARTY_NOTICES.md "$STAGING/Contents/Resources/THIRD_PARTY_NOTICES.md"
 
 echo "==> Signing ($SIGN_IDENTITY)"
 if [ "$SIGN_IDENTITY" = "-" ]; then
@@ -63,11 +82,3 @@ codesign --verify --strict --deep "$STAGING"
 mv "$STAGING" "$APP"
 rmdir build/staging
 echo "==> Built $APP"
-
-if [ "${1:-}" != "--no-zip" ]; then
-    ZIP="build/Aureole-$VERSION.zip"
-    rm -f "$ZIP"
-    # --norsrc keeps AppleDouble metadata out of the archive, so it contains only the app.
-    ditto -c -k --norsrc --keepParent "$APP" "$ZIP"
-    echo "==> Packaged $ZIP"
-fi
